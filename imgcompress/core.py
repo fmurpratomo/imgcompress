@@ -588,6 +588,20 @@ def compress_to_budget(data: bytes, opts: Options, budget: int) -> Encoded:
     )
 
 
+def compress_with_ceiling(data: bytes, opts: Options, max_bytes: int = 0) -> Encoded:
+    """The quality target first; the byte ceiling only if that overshoots it.
+
+    When the cheapest encode that clears the bar already fits ``max_bytes``
+    it ships untouched. Otherwise the ceiling wins and the best-looking encode
+    that fits is returned instead (``capped`` is set). ``max_bytes=0`` means
+    no ceiling.
+    """
+    encoded = compress_image(data, opts)
+    if max_bytes and encoded.size > max_bytes:
+        encoded = compress_to_budget(data, opts, max_bytes)
+    return encoded
+
+
 @dataclass
 class FileResult:
     source: Path
@@ -637,10 +651,7 @@ def compress_file(
     cannot make the two sidecars collide.
     """
     try:
-        data = src.read_bytes()
-        encoded = compress_image(data, opts)
-        if max_bytes and encoded.size > max_bytes:
-            encoded = compress_to_budget(data, opts, max_bytes)
+        encoded = compress_with_ceiling(src.read_bytes(), opts, max_bytes)
     except Exception as exc:  # noqa: BLE001 - report, never abort the batch
         return FileResult(src, None, None, f"{type(exc).__name__}: {exc}")
 

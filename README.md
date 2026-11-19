@@ -91,6 +91,42 @@ Compressing 5 image(s)
 5 image(s): 8.6 MB -> 2.8 MB   saved 5.7 MB (67.1%)
 ```
 
+## Web UI
+
+Prefer to pick images in a browser? Start the local web front end:
+
+```bash
+python3 -m imgcompress.web          # or: imgcompress-web, after pip install -e .
+```
+
+It opens `http://127.0.0.1:8000` (or the next free port). Drop images on the
+page, choose them with the button, or paste one from the clipboard. Each result
+shows:
+
+- a **before/after slider**, to see what the compression actually did;
+- the sizes, the saving, the shipped format and dimensions, and the measured
+  SSIM — with a *Downscaled to fit* badge when the size ceiling decided it;
+- **Download**, and **Copy base64** for the same `data:` URI the CLI's `.txt`
+  sidecar holds.
+
+The settings across the top are the CLI's: the quality preset, the size
+ceiling (50 KB by default; empty for none), the output format and a maximum
+side. Change them and an *Apply new settings* button re-runs what is already on
+the page. Images compress in parallel, one per worker process.
+
+It is the same code path as the CLI, run on bytes in memory — nothing is
+written to disk on the server, and downloads go straight to your browser.
+It needs nothing beyond Pillow and numpy.
+
+```bash
+python3 -m imgcompress.web --port 9000 --no-browser
+python3 -m imgcompress.web --host 0.0.0.0    # reachable from your phone, on a network you trust
+```
+
+There is no login, so it listens on `127.0.0.1` only unless you pass `--host`.
+The JSON API behind the page (`POST /api/compress` with the raw image as the
+body) is described at the top of [`imgcompress/web.py`](imgcompress/web.py).
+
 ## The size ceiling
 
 `--max-bytes` (default `50kb`) is a hard limit on each file written. The quality
@@ -293,4 +329,4 @@ Path("photo.min.jpg.txt").write_text(out.data_uri)  # data:image/jpg;base64,…
 python3 -m unittest discover -s tests -v
 ```
 
-63 tests, no dependencies beyond Pillow and numpy.
+76 tests, no dependencies beyond Pillow and numpy.

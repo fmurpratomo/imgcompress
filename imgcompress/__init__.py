@@ -9,7 +9,7 @@ file that still matches the original within a measured SSIM budget.
     print(out.saved_pct, out.ssim)
 """
 
-from .core import Encoded, FileResult, compress_file, compress_image
+from .core import Encoded, FileResult, compress_file, compress_image, compress_with_ceiling
 from .options import DEFAULT_PRESET, PRESETS, Options
 
 __version__ = "1.0.0"
@@ -21,5 +21,6 @@ __all__ = [
     "Encoded",
     "FileResult",
     "compress_image",
+    "compress_with_ceiling",
     "compress_file",
 ]

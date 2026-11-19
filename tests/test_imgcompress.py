@@ -4,9 +4,14 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import sys
 import tempfile
+import threading
 import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 import numpy as np
@@ -24,6 +29,8 @@ from imgcompress.core import (  # noqa: E402
     prepare,
 )
 from imgcompress.metrics import _gaussian_kernel, _ssim_slab, compare, ssim_map  # noqa: E402
+from imgcompress.options import PRESETS  # noqa: E402
+from imgcompress.web import make_server, options_from_query  # noqa: E402
 
 
 # --------------------------------------------------------------------------
@@ -625,6 +632,152 @@ class TestFiles(unittest.TestCase):
         self.assertEqual(main([str(src), "--in-place", "--overwrite", "-q", "-j", "1"]), 0)
         self.assertLess(src.stat().st_size, before)
         Image.open(src).load()  # still a valid image
+
+
+# --------------------------------------------------------------------------
+# web front end
+# --------------------------------------------------------------------------
+
+
+class TestWeb(unittest.TestCase):
+    """Drives the real HTTP server over a socket, compressing in-thread."""
+
+    workers = 0
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = make_server("127.0.0.1", 0, cls.workers, quiet=True)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base = f"http://127.0.0.1:{cls.server.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.server.compressor.close()
+
+    def request(self, path: str, data: bytes = None, ctype: str = "application/octet-stream"):
+        """(status, decoded JSON or raw bytes) - HTTP errors are returned, not raised."""
+        req = urllib.request.Request(self.base + path, data=data)
+        if data is not None:
+            req.add_header("Content-Type", ctype)
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                status, body, kind = resp.status, resp.read(), resp.headers.get_content_type()
+        except urllib.error.HTTPError as err:
+            status, body, kind = err.code, err.read(), err.headers.get_content_type()
+        return status, (json.loads(body) if kind == "application/json" else body)
+
+    def compress(self, data: bytes, **params):
+        return self.request("/api/compress?" + urllib.parse.urlencode(params), data)
+
+    def test_serves_the_page(self):
+        status, body = self.request("/")
+        self.assertEqual(status, 200)
+        self.assertIn(b"<title>imgcompress</title>", body)
+
+    def test_config_lists_presets(self):
+        status, cfg = self.request("/api/config")
+        self.assertEqual(status, 200)
+        self.assertEqual([p["name"] for p in cfg["presets"]], list(PRESETS))
+        self.assertEqual(cfg["default_max_bytes"], 50 * 1024)
+
+    def test_compresses_a_jpeg(self):
+        src = to_bytes(photo_like(), "JPEG", quality=97)
+        status, res = self.compress(src, name="photo.jpg", max_bytes=0)
+        self.assertEqual(status, 200, res)
+        self.assertEqual(res["output_name"], "photo_compressed.jpg")
+        self.assertEqual(res["original_bytes"], len(src))
+        self.assertLess(res["compressed_bytes"], len(src))
+        self.assertTrue(res["met_target"])
+        self.assertFalse(res["size_limited"])
+
+        head, b64 = res["data_uri"].split(",", 1)
+        self.assertEqual(head, "data:image/jpg;base64")
+        out = base64.b64decode(b64)
+        self.assertEqual(len(out), res["compressed_bytes"])
+        self.assertEqual(Image.open(io.BytesIO(out)).size, (res["width"], res["height"]))
+
+    def test_ceiling_downscales_to_fit(self):
+        src = to_bytes(photo_like(1600, 1200), "JPEG", quality=97)
+        status, res = self.compress(src, name="big.jpg", max_bytes=20 * 1024)
+        self.assertEqual(status, 200, res)
+        self.assertTrue(res["size_limited"])
+        self.assertLessEqual(res["compressed_bytes"], 20 * 1024)
+        self.assertLess(res["width"], 1600)
+        self.assertIsNone(res["ssim_low"])  # guards set aside, so not reported
+
+    def test_format_auto_turns_photo_png_into_jpeg(self):
+        src = to_bytes(photo_like(), "PNG")
+        status, res = self.compress(src, name="shot.png", format="auto", max_bytes=0)
+        self.assertEqual(status, 200, res)
+        self.assertEqual(res["format"], "jpeg")
+        self.assertEqual(res["output_name"], "shot_compressed.jpg")
+
+    def test_directory_part_of_name_is_dropped(self):
+        status, res = self.compress(to_bytes(flat_ui()), name="../../etc/ui.png")
+        self.assertEqual(status, 200, res)
+        self.assertEqual(res["name"], "ui.png")
+        self.assertEqual(res["output_name"], "ui_compressed.png")
+
+    def test_not_an_image_is_422(self):
+        status, res = self.compress(b"definitely not an image", name="x.png")
+        self.assertEqual(status, 422)
+        self.assertIn("x.png is not an image", res["error"])
+
+    def test_bad_parameters_are_400(self):
+        src = to_bytes(flat_ui())
+        for params in ({"preset": "ultra"}, {"format": "gif"},
+                       {"max_bytes": "500"}, {"max_bytes": "lots"}, {"max_side": "4"}):
+            with self.subTest(params=params):
+                status, res = self.compress(src, **params)
+                self.assertEqual(status, 400)
+                self.assertIn("error", res)
+
+    def test_simple_content_type_is_refused(self):
+        # text/plain is what a cross-site form could send without a preflight.
+        status, res = self.request("/api/compress", to_bytes(flat_ui()), "text/plain")
+        self.assertEqual(status, 415)
+
+    def test_empty_upload_is_400(self):
+        status, _ = self.compress(b"")
+        self.assertEqual(status, 400)
+
+    def test_unknown_path_is_404(self):
+        self.assertEqual(self.request("/nope")[0], 404)
+
+    def test_options_from_query(self):
+        opts, max_bytes = options_from_query({"preset": ["small"], "format": ["png"],
+                                              "max_bytes": ["0"], "max_side": ["800"]})
+        self.assertEqual(opts.target_ssim, PRESETS["small"])
+        self.assertEqual(opts.out_format, "png")
+        self.assertEqual(opts.max_side, 800)
+        self.assertEqual(max_bytes, 0)
+
+        opts, max_bytes = options_from_query({})
+        self.assertEqual(opts.target_ssim, PRESETS["high"])
+        self.assertEqual(max_bytes, 50 * 1024)
+        self.assertIsNone(opts.max_side)
+
+
+class TestWebProcessPool(unittest.TestCase):
+    """The default server path: jobs pickled out to worker processes."""
+
+    def test_round_trip_through_pool(self):
+        server = make_server("127.0.0.1", 0, 2, quiet=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            src = to_bytes(photo_like(), "JPEG", quality=97)
+            url = f"http://127.0.0.1:{server.server_port}/api/compress?name=p.jpg&max_bytes=0"
+            req = urllib.request.Request(url, data=src, headers={"Content-Type": "image/jpeg"})
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                res = json.loads(resp.read())
+            self.assertLess(res["compressed_bytes"], len(src))
+        finally:
+            server.shutdown()
+            server.server_close()
+            server.compressor.close()
 
 
 if __name__ == "__main__":

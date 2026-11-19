@@ -12,6 +12,10 @@ dependencies = ["Pillow>=9.1", "numpy>=1.20"]
 
 [project.scripts]
 imgcompress = "imgcompress.cli:main"
+imgcompress-web = "imgcompress.web:main"
 
 [tool.setuptools]
 packages = ["imgcompress"]
+
+[tool.setuptools.package-data]
+imgcompress = ["webui.html"]
