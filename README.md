@@ -20,6 +20,19 @@ into an `<img src>`.
 
 ## Install
 
+Create and activate a virtual environment first:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+```
+
+Run `source .venv/bin/activate` again in every new terminal before using the
+tool. Skipping the venv usually fails on macOS: Homebrew's Python refuses
+`pip install` outside one ("externally-managed-environment").
+
+Then install the dependencies:
+
 ```bash
 pip install -r requirements.txt
 ```
@@ -27,6 +40,7 @@ pip install -r requirements.txt
 Or install the `imgcompress` command:
 
 ```bash
+pip install --upgrade pip   # editable installs need pip 21.3 or newer
 pip install -e .
 ```
 
